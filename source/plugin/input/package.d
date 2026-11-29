@@ -28,6 +28,8 @@ public struct DllError
     bool versionInputProc11Injector;
     bool unmatchdInputProc12Injector;
     bool versionInputProc12Injector;
+    bool unmatchdInputBackspaceInjector; // 追加（上流 Plugin64 の Input Proc2）
+    bool versionInputBackspaceInjector; // 追加
 
     // event_dialog.d
     bool unmatchdEventDialog1Injector;
@@ -239,3 +241,4 @@ public import plugin.input.proc9;
 public import plugin.input.proc10;
 public import plugin.input.proc11;
 public import plugin.input.proc12;
+public import plugin.input.backspace;

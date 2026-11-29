@@ -19,6 +19,7 @@ import MapAdj = plugin.map_adjustment;
 import MapJustify = plugin.map_justify;
 import MapView = plugin.map_view;
 import Input = plugin.input.entry; // 修正
+import InputBackspace = plugin.input.backspace;
 import IME = plugin.ime;
 import PopupCharOnMap = plugin.map_popup;
 import DateFormat = plugin.date;
@@ -215,8 +216,11 @@ void hijackProcess()
     // TODO: その他
     // success |= Misc.init(eu4Version); // Misc.init is not defined in misc.d
 
-    // TODO: 入力修正
+    // TODO: 入力修正（Input.init の旧 proc 群は未移植のため無効のまま）
     // success = success | Input.init(eu4Version);
+
+    // バックスペース処理の修正（上流 Plugin64 の Input Proc2）
+    success = success | InputBackspace.initInputBackspace(eu4Version);
 
     // TODO: IME修正
     // success = success | IME.init(eu4Version);
