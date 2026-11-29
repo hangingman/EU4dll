@@ -190,6 +190,10 @@ public struct DllError
     bool versionFileSaveProc6Injector;
     bool unmatchdFileSaveProc7Injector;
     bool versionFileSaveProc7Injector;
+    bool unmatchdFileSaveProc9Injector;
+    bool versionFileSaveProc9Injector;
+    bool unmatchdFileSaveProc10Injector;
+    bool versionFileSaveProc10Injector;
 
 
     this(this)

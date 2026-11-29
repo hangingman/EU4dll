@@ -35,6 +35,7 @@ import TextBufferWrap = plugin.text_buffer_wrap;
 import ButtonAndToolTip = plugin.tooltip_and_button;
 import EventDialog = plugin.event_dialog;
 import FileSave = plugin.file_save.entry; // 修正
+import FileSaveV137 = plugin.file_save.v137;
 import Options = plugin.options;
 import PluginVersion = plugin.plugin_version;
 
@@ -176,6 +177,7 @@ void hijackProcess()
     LocalizeEscape.initLocalizeEscapeHook(eu4Version);
     LocalizationV137.initLocalizationV137(eu4Version);
     TextBufferWrap.initTextBufferWrap(eu4Version);
+    FileSaveV137.initFileSaveV137(eu4Version);
 
     // 入力した文字をutf8からエスケープ列へ変換する（上流Input Proc1のv1.37.5移植）
     success = success | InputText.initInputTextInput(eu4Version);
