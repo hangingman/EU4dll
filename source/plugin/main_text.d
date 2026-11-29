@@ -16,8 +16,9 @@ import plugin.process.process : get_executable_memory_range; // get_executable_m
  // @naked を使用するため
 
 // 対策3: __gshared必須、一時的なコードポイントを格納
-// mainTextProc2TmpCharacter	DD	0 に相当
-private __gshared uint s_lastCodePoint = 0;
+// mainTextProc2TmpCharacter	DD	0 に相当。v1.37.5 では FillVertexBuffer site A と
+// RenderToTexture site 1 の取得フックが書き、TooltipAndButton proc4 の判定フックが読む
+__gshared uint s_lastCodePoint = 0;
 
 // ASMで定義されている定数
 enum ESCAPE_SEQ_1 = 0x10;
@@ -366,6 +367,7 @@ extern (C)
                 ja        JMP_E;
                 mov       EAX, NOT_DEF;
             JMP_E:
+                mov       dword ptr [s_lastCodePoint], EAX; // TooltipAndButton proc4 用に保存
                 cmp       EAX, 0x100;
                 jae       JMP_G;
                 mov RCX, qword ptr [RSP + 0x68];
@@ -1057,6 +1059,7 @@ extern (C)
                 ja JMP_E;
                 mov EAX, NOT_DEF;
             JMP_E:
+                mov dword ptr [s_lastCodePoint], EAX; // TooltipAndButton proc4 用に保存
                 cmp EAX, 0x100;
                 jae JMP_G;
                 mov RBP, qword ptr [RCX + RAX*8 + 0x100];
