@@ -20,7 +20,7 @@ module plugin.localization.escape_codec;
 // (settext_hook.d converts non-ASCII replacements at load time);
 // see memory-bank/details/settext_escape_wiring.md.
 
-import std.utf : decode, UTFException;
+import std.utf : decode, encode, UTFException;
 
 // Bytes that must not appear verbatim in the stored two-byte word:
 // upstream decides the escape byte from whether the high / low byte
@@ -254,6 +254,27 @@ bool decodeEscaped(const(ubyte)[] escaped, out dchar[] codePoints)
     return true;
 }
 
+// Decode an escaped byte string and re-encode the code points
+// as UTF-8 bytes. A thin wrapper over decodeEscaped for callers
+// that need real UTF-8 (the FileSave v1.37.5 save-name
+// conversion). Returns false on a truncated escape sequence.
+bool decodeEscapedToUtf8(const(ubyte)[] escaped, out ubyte[] utf8)
+{
+    utf8 = null;
+    dchar[] codePoints;
+    if (!decodeEscaped(escaped, codePoints))
+        return false;
+    ubyte[] result;
+    foreach (cp; codePoints)
+    {
+        char[4] buffer;
+        const count = encode(buffer, cp);
+        result ~= buffer[0 .. count];
+    }
+    utf8 = result;
+    return true;
+}
+
 unittest
 {
     ubyte[] enc;
@@ -323,4 +344,17 @@ unittest
     // Escaped length accounting: 3 bytes per escaped character,
     // which is what the CString capacity check must use.
     assert(encodeUtf8ToEscaped("戻る", enc) && enc.length == 6);
+
+    // decodeEscapedToUtf8 inverts encodeUtf8ToEscaped over the
+    // representable range used by save names.
+    ubyte[] u8;
+    assert(encodeUtf8ToEscaped("戻る", enc));
+    assert(decodeEscapedToUtf8(enc, u8));
+    assert(u8 == cast(ubyte[]) "戻る");
+    assert(encodeUtf8ToEscaped("ID接続", enc));
+    assert(decodeEscapedToUtf8(enc, u8));
+    assert(u8 == cast(ubyte[]) "ID接続");
+    assert(decodeEscapedToUtf8(cast(ubyte[]) "autosave", u8));
+    assert(u8 == cast(ubyte[]) "autosave");
+    assert(!decodeEscapedToUtf8([0x10, 0x8B], u8) && u8 is null);
 }
