@@ -1,10 +1,11 @@
 module plugin.file_save.v137;
 
 // FileSave display conversions for Linux v1.37.5 (item: Issue #19
-// FileSave port, Proc5 / Proc7 / Proc9 / Proc10 only).
+// FileSave port, Proc5 / Proc6 / Proc7 / Proc9 / Proc10, plus a
+// Proc1 equivalent described below).
 //
 // Upstream (matanki-saito/EU4dll, develop) Plugin64/file_save.cpp
-// hooks four places in the save/load menus and converts the text
+// hooks five places in the save/load menus and converts the text
 // that is about to be displayed from UTF-8 to the game's escaped
 // form (utf8ToEscapedStr2 / utf8ToEscapedStrP):
 //
@@ -15,6 +16,15 @@ module plugin.file_save.v137;
 //   CIngameSaveLoadMenuBase::GetToolTip, the std::string returned
 //   by CSavegameItem::GetToolTip is converted before its data is
 //   copied into the tooltip.
+// - Proc6 (continue button tooltip): in
+//   CFrontEndState::UpdateContinueButton, the CString produced
+//   by PdxLocalizeAndReplace("CONTINUE_GAME", ...) is converted
+//   right after that call returns, before "\n", the country
+//   name and the date are appended. The appended parts come
+//   from the save header and the game itself and are already
+//   escaped, so converting after the appends would re-convert
+//   them and break them; this return point is the only
+//   possible site.
 // - Proc9 (load confirmation, upstream ISSUE-258): in
 //   CConfirmLoadSave's constructor, the CString produced by
 //   PdxLocalize("CONFIRMLOADSAVETEXT", ...) is converted before
@@ -25,6 +35,27 @@ module plugin.file_save.v137;
 //   converted before CEU3Dialog::SetDescription consumes it.
 //   Upstream hooks only one of the places that build this text;
 //   the same single place is hooked here.
+// - Proc1 (save file name, equivalent): upstream short-circuits
+//   VFSCleanFileName, but in the Linux binary that function is
+//   unreachable from the save flow. What actually mangles a
+//   Japanese save name is CString::RemoveSpecialCharacters
+//   (VA 0x254d05a), which folds every byte >= 0x80 to '?' or a
+//   Latin-1 ASCII lookalike; the escape markers (0x10-0x13)
+//   pass through, but payload bytes >= 0x80 (e.g. in "る") do
+//   not. The function has twelve other callers, so instead of
+//   touching the function itself, the two calls on the save
+//   path are NOPed out: the one in CIngameSaveMenu::SaveGame
+//   (on the name from the input field, right after the Proc7
+//   conversion) and the one in
+//   EU4SaveGameHelper::BuildFullSavePath (on the assembled
+//   full path). Both are needed: the calls sit in series, so
+//   patching only one leaves the other mangling the name. The
+//   BuildFullSavePath call is patched inside the function
+//   itself because the load flow uses the same function;
+//   bypassing it only on the save side would make saved files
+//   unfindable. The return value is unused at both sites. The
+//   third call, in BuildSaveFileFolder, is left alone: it only
+//   ever sees game-side identifier strings.
 //
 // The upstream v1.37 byte patterns do not occur in the Linux
 // binary at all (measured: 0 hits each), so every site below was
@@ -40,16 +71,16 @@ module plugin.file_save.v137;
 // the naked stub replays the overwritten instructions, calling
 // the conversion helper (and, where the span covers one, the
 // original call target, whose address is derived from that call's
-// rel32 at install time). At all four points the game's stack is
+// rel32 at install time). At all five points the game's stack is
 // 16-byte aligned for a call (verified from each prologue), so
 // the stubs can call the D helpers directly, in the same shape as
 // the main_text v1.37.5 hooks.
 //
 // The old D translations in plugin.file_save.proc5 / proc7 are
 // v1.33.3-generation stubs whose hook bodies were never
-// implemented; this module does not enable them. Proc1, Proc2,
-// Proc3, Proc6 and Proc8 are out of scope here: their Linux
-// conversion points are not yet pinned down.
+// implemented; this module does not enable them. Proc2, Proc3
+// and Proc8 are out of scope here: their Linux conversion
+// points are not yet pinned down.
 
 import plugin.constant : EU4Ver;
 
@@ -140,15 +171,19 @@ version (linux)
             void* self, void* text, bool flag);
     private alias SetDescriptionFn = extern (C) void function(
             void* self, void* text);
+    private alias CStringAppendFn = extern (C) void* function(
+            void* self, const(char)* text);
 
     private __gshared StdStringCtorFn fileSaveV137StringCtor;
     private __gshared StdStringReplaceFn fileSaveV137StringReplace;
     private __gshared ChangeStringFn fileSaveV137ChangeString;
     private __gshared SetDescriptionFn fileSaveV137SetDescription;
+    private __gshared CStringAppendFn fileSaveV137CStringAppend;
 
-    // Return addresses for the four stubs.
+    // Return addresses for the five stubs.
     private __gshared size_t fileSaveV137Proc7ReturnAddress;
     private __gshared size_t fileSaveV137Proc5ReturnAddress;
+    private __gshared size_t fileSaveV137Proc6ReturnAddress;
     private __gshared size_t fileSaveV137Proc9ReturnAddress;
     private __gshared size_t fileSaveV137Proc10ReturnAddress;
 
@@ -193,7 +228,7 @@ version (linux)
         return convertTextBuffer;
     }
 
-    /// Proc5 / Proc9 / Proc10 helper: convert a std::string
+    /// Proc5 / Proc6 / Proc9 / Proc10 helper: convert a std::string
     /// layout object in place (data at +0, size at +8, capacity
     /// or SSO buffer at +0x10) from UTF-8 to the escaped form.
     /// Returns the length the following game code should use:
@@ -355,6 +390,34 @@ version (linux)
                 }
             }
         }
+
+        // Proc6 stub. Entry: the CString produced by
+        // PdxLocalizeAndReplace is at [RSP+0x08]. The 15-byte
+        // patch covers lea rdi,[rsp+8], mov esi,"\n" and the
+        // CString::operator+=(const char*) call; the stub
+        // converts the string, replays the lea, the load and
+        // the call, and returns right after it.
+        void fileSaveProc6V137_hook()
+        {
+            version (X86_64)
+            {
+                asm
+                {
+                    naked;
+                    lea RDI, [RSP + 0x08];
+                    lea R11, [fileSaveV137ConvertInPlaceAddress];
+                    mov R11, qword ptr [R11];
+                    call R11;
+                    lea RDI, [RSP + 0x08];
+                    mov ESI, 0x27D2DAE;
+                    lea R11, [fileSaveV137CStringAppend];
+                    mov R11, qword ptr [R11];
+                    call R11;
+                    lea R11, [fileSaveV137Proc6ReturnAddress];
+                    jmp qword ptr [R11];
+                }
+            }
+        }
     }
 
     // Call target of the E8 call whose opcode sits at
@@ -510,7 +573,96 @@ version (linux)
         return e;
     }
 
-    /// Install the four FileSave v1.37.5 hooks. Each injector is
+    DllError fileSaveProc6V137Injector(EU4Ver eu4Version)
+    {
+        DllError e;
+        if (eu4Version != EU4Ver.v1_37_5)
+        {
+            e.versionFileSaveProc6Injector = true;
+            return e;
+        }
+        // CFrontEndState::UpdateContinueButton, from the
+        // PdxLocalizeAndReplace argument setup (VA 0x1c69b89)
+        // through the CString::operator+= call that appends
+        // "\n". The CONTINUE_GAME key load
+        // (mov esi, 0x275d915) is inside the pattern. Unique
+        // in the v1.37.5 binary (verified against the file:
+        // one hit). The hook point is +19, right after the
+        // PdxLocalizeAndReplace call.
+        BytePattern.tempInstance().findPattern(
+                "48 8D 7C 24 08 BE 15 D9 75 02 31 D2 31 C9 E8 ? ? ? ? "
+                ~ "48 8D 7C 24 08 BE AE 2D 7D 02 E8 ? ? ? ?");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "スタート画面でのコンティニューのツールチップ (v1.37.5)"))
+        {
+            e.unmatchdFileSaveProc6Injector = true;
+            return e;
+        }
+        const address = BytePattern.tempInstance().getFirst().address;
+        // The operator+= call is at +29.
+        fileSaveV137CStringAppend = cast(CStringAppendFn) callTarget(
+                address + 29);
+        const hookAddress = address + 19;
+        fileSaveV137Proc6ReturnAddress = hookAddress + 15;
+        PatchManager.instance().addJmpPatch(cast(void*) hookAddress,
+                cast(void*)&fileSaveProc6V137_hook, 15);
+        log(LogLevel.info,
+                "[DIAGNOSTIC] FileSave Proc6 v1.37.5 hook installed");
+        return e;
+    }
+
+    DllError fileSaveProc1V137Injector(EU4Ver eu4Version)
+    {
+        DllError e;
+        if (eu4Version != EU4Ver.v1_37_5)
+        {
+            e.versionFileSaveProc1Injector = true;
+            return e;
+        }
+        // CIngameSaveMenu::SaveGame: lea rdi,[rsp+0x30], then
+        // the RemoveSpecialCharacters call at +5
+        // (VA 0x1cdcbfb), then lea rdi,[rsp+0x90]. The rel32
+        // is part of the pattern: wildcarded, the same shape
+        // matches seven places. Unique in the v1.37.5 binary
+        // (verified against the file: one hit).
+        BytePattern.tempInstance().findPattern(
+                "48 8D 7C 24 30 E8 5A 04 87 00 48 8D BC 24 90 00 00 00");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "セーブ名の特殊文字除去の呼び出し (SaveGame) (v1.37.5)"))
+        {
+            e.unmatchdFileSaveProc1Injector = true;
+            return e;
+        }
+        const saveGameAddress = BytePattern.tempInstance()
+            .getFirst().address;
+        // EU4SaveGameHelper::BuildFullSavePath: mov rdi,r14,
+        // then the RemoveSpecialCharacters call at +3
+        // (VA 0x12833cb), then lea rax,[rsp+0x78]. Same
+        // wildcard caveat as above: the concrete rel32 keeps
+        // this unique (one hit).
+        BytePattern.tempInstance().findPattern(
+                "4C 89 F7 E8 8A 9C 2C 01 48 8D 44 24 78");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "セーブ名の特殊文字除去の呼び出し (BuildFullSavePath) (v1.37.5)"))
+        {
+            e.unmatchdFileSaveProc1Injector = true;
+            return e;
+        }
+        const buildPathAddress = BytePattern.tempInstance()
+            .getFirst().address;
+        // Both sites are confirmed before either is patched:
+        // the two calls sit in series, so patching only one
+        // would leave the other mangling the name.
+        PatchManager.instance().addPatch(cast(void*)(saveGameAddress + 5),
+                cast(ubyte[])[0x90, 0x90, 0x90, 0x90, 0x90]);
+        PatchManager.instance().addPatch(cast(void*)(buildPathAddress + 3),
+                cast(ubyte[])[0x90, 0x90, 0x90, 0x90, 0x90]);
+        log(LogLevel.info,
+                "[DIAGNOSTIC] FileSave Proc1 v1.37.5 patch installed");
+        return e;
+    }
+
+    /// Install the FileSave v1.37.5 hooks. Each injector is
     /// independent: a pattern that does not match flags its own
     /// DllError and leaves the other hooks alone. Failures are
     /// logged, not fatal, in the same shape as the other
@@ -527,14 +679,19 @@ version (linux)
         // Proc5 first: its site also yields the _M_replace
         // address the other conversions use when text grows.
         result = result | fileSaveProc5V137Injector(eu4Version);
+        result = result | fileSaveProc6V137Injector(eu4Version);
         result = result | fileSaveProc7V137Injector(eu4Version);
         result = result | fileSaveProc9V137Injector(eu4Version);
         result = result | fileSaveProc10V137Injector(eu4Version);
+        result = result | fileSaveProc1V137Injector(eu4Version);
 
         string[] failed;
         if (result.unmatchdFileSaveProc5Injector
                 || result.versionFileSaveProc5Injector)
             failed ~= "Proc5";
+        if (result.unmatchdFileSaveProc6Injector
+                || result.versionFileSaveProc6Injector)
+            failed ~= "Proc6";
         if (result.unmatchdFileSaveProc7Injector
                 || result.versionFileSaveProc7Injector)
             failed ~= "Proc7";
@@ -544,6 +701,9 @@ version (linux)
         if (result.unmatchdFileSaveProc10Injector
                 || result.versionFileSaveProc10Injector)
             failed ~= "Proc10";
+        if (result.unmatchdFileSaveProc1Injector
+                || result.versionFileSaveProc1Injector)
+            failed ~= "Proc1";
         if (failed.length)
         {
             import std.array : join;
