@@ -23,6 +23,7 @@ import IME = plugin.ime;
 import PopupCharOnMap = plugin.map_popup;
 import DateFormat = plugin.date;
 import ListFieldAdj = plugin.list_field_adjustment;
+import ListFieldAdjV137 = plugin.list_field_adjustment_v137;
 import NameOrder = plugin.localization.entry; // 修正
 import ReloadTrace = plugin.localization.reload_trace;
 import SetTextHook = plugin.localization.settext_hook;
@@ -171,6 +172,9 @@ void hijackProcess()
     SetTextHook.initSetTextHook(eu4Version);
     LocalizeEscape.initLocalizeEscapeHook(eu4Version);
     TextBufferWrap.initTextBufferWrap(eu4Version);
+
+    // Listの切り捨て位置の補正（issue-99、Linux版 v1.37.5 のみ）
+    success = success | ListFieldAdjV137.initListFieldAdjustmentV137(eu4Version);
 
     // Decode enablement: run the font and main text initialisers by
     // default; EU4DLL_ENABLE_DECODE=0 skips them. Upstream order is
