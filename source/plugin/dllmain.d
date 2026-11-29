@@ -243,8 +243,7 @@ void hijackProcess()
     // TODO: options.d内のDLLエラーフラグは未実装のためコメントアウト
     // success = success | Options.init(eu4Version);
 
-    // TODO: DateFormat(issue-66)の修正
-    // success = success | DateFormat.init(eu4Version);
+    success = success | DateFormat.init(eu4Version);
 
     // TODO: Listの文字調整（issue-99）
     // success = success | ListFieldAdj.init(eu4Version);

@@ -44,7 +44,9 @@ DllError dateProc1Injector(RunOptions options) {
     case EU4Ver.v1_31_6_0:
     case EU4Ver.v1_32_0_1:
     case EU4Ver.v1_33_0_0:
-    case EU4Ver.v1_33_3_0: {
+    case EU4Ver.v1_33_3_0:
+    case EU4Ver.v1_37_5: {
+        // Linux版 v1.37.5 でも形式文字列 "d w mw w y"（パターン 64 20 77 20 6D）はバイナリ内にちょうど1件だけ存在することを実測済み。上流 develop の v1_37_0_0 と同じパターン・同じ書き込み内容を使う。
         // d w mw w y
         BytePattern.tempInstance().findPattern("64 20 77 20 6D");
         if (BytePattern.tempInstance().hasSize(1, "右上の表記を変更")) {
