@@ -24,6 +24,7 @@ import IME = plugin.ime;
 import PopupCharOnMap = plugin.map_popup;
 import DateFormat = plugin.date;
 import ListFieldAdj = plugin.list_field_adjustment;
+import ListFieldAdjV137 = plugin.list_field_adjustment_v137;
 import NameOrder = plugin.localization.entry; // 修正
 import ReloadTrace = plugin.localization.reload_trace;
 import SetTextHook = plugin.localization.settext_hook;
@@ -175,6 +176,8 @@ void hijackProcess()
 
     // 入力した文字をutf8からエスケープ列へ変換する（上流Input Proc1のv1.37.5移植）
     success = success | InputText.initInputTextInput(eu4Version);
+    // Listの切り捨て位置の補正（issue-99、Linux版 v1.37.5 のみ）
+    success = success | ListFieldAdjV137.initListFieldAdjustmentV137(eu4Version);
 
     // Decode enablement: run the font and main text initialisers by
     // default; EU4DLL_ENABLE_DECODE=0 skips them. Upstream order is
@@ -247,8 +250,7 @@ void hijackProcess()
     // TODO: options.d内のDLLエラーフラグは未実装のためコメントアウト
     // success = success | Options.init(eu4Version);
 
-    // TODO: DateFormat(issue-66)の修正
-    // success = success | DateFormat.init(eu4Version);
+    success = success | DateFormat.init(eu4Version);
 
     // TODO: Listの文字調整（issue-99）
     // success = success | ListFieldAdj.init(eu4Version);
