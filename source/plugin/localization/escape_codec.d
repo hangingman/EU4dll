@@ -205,11 +205,12 @@ bool encodeUtf8ToEscaped(const(char)[] text, out ubyte[] escaped)
     return true;
 }
 
-// Decode test double: a port of upstream
+// Decode: a port of upstream
 // convertEscapedTextToWideText. This mirrors the decode rules the
 // game-side hooks apply (same escape bytes and shift adjustments as
-// plugin.main_text); it exists so unittests can check the round
-// trip without the game. It is not used at runtime.
+// plugin.main_text); unittests use it to check the round trip
+// without the game, and decodeEscapedToUtf8 below wraps it for
+// the FileSave Proc2/Proc3 runtime conversion.
 // Returns false on a truncated escape sequence.
 bool decodeEscaped(const(ubyte)[] escaped, out dchar[] codePoints)
 {
