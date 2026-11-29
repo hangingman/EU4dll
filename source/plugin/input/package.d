@@ -30,6 +30,8 @@ public struct DllError
     bool versionInputProc12Injector;
     bool unmatchdInputBackspaceInjector; // 追加（上流 Plugin64 の Input Proc2）
     bool versionInputBackspaceInjector; // 追加
+    bool unmatchdInputProc1V137Injector; // 追加
+    bool versionInputProc1V137Injector; // 追加
 
     // event_dialog.d
     bool unmatchdEventDialog1Injector;
