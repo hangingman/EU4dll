@@ -1,7 +1,8 @@
 module plugin.file_save.v137;
 
 // FileSave display conversions for Linux v1.37.5 (item: Issue #19
-// FileSave port, Proc5 / Proc6 / Proc7 / Proc9 / Proc10 only).
+// FileSave port, Proc5 / Proc6 / Proc7 / Proc9 / Proc10, plus a
+// Proc1 equivalent described below).
 //
 // Upstream (matanki-saito/EU4dll, develop) Plugin64/file_save.cpp
 // hooks five places in the save/load menus and converts the text
@@ -34,6 +35,27 @@ module plugin.file_save.v137;
 //   converted before CEU3Dialog::SetDescription consumes it.
 //   Upstream hooks only one of the places that build this text;
 //   the same single place is hooked here.
+// - Proc1 (save file name, equivalent): upstream short-circuits
+//   VFSCleanFileName, but in the Linux binary that function is
+//   unreachable from the save flow. What actually mangles a
+//   Japanese save name is CString::RemoveSpecialCharacters
+//   (VA 0x254d05a), which folds every byte >= 0x80 to '?' or a
+//   Latin-1 ASCII lookalike; the escape markers (0x10-0x13)
+//   pass through, but payload bytes >= 0x80 (e.g. in "る") do
+//   not. The function has twelve other callers, so instead of
+//   touching the function itself, the two calls on the save
+//   path are NOPed out: the one in CIngameSaveMenu::SaveGame
+//   (on the name from the input field, right after the Proc7
+//   conversion) and the one in
+//   EU4SaveGameHelper::BuildFullSavePath (on the assembled
+//   full path). Both are needed: the calls sit in series, so
+//   patching only one leaves the other mangling the name. The
+//   BuildFullSavePath call is patched inside the function
+//   itself because the load flow uses the same function;
+//   bypassing it only on the save side would make saved files
+//   unfindable. The return value is unused at both sites. The
+//   third call, in BuildSaveFileFolder, is left alone: it only
+//   ever sees game-side identifier strings.
 //
 // The upstream v1.37 byte patterns do not occur in the Linux
 // binary at all (measured: 0 hits each), so every site below was
@@ -56,9 +78,9 @@ module plugin.file_save.v137;
 //
 // The old D translations in plugin.file_save.proc5 / proc7 are
 // v1.33.3-generation stubs whose hook bodies were never
-// implemented; this module does not enable them. Proc1, Proc2,
-// Proc3 and Proc8 are out of scope here: their Linux
-// conversion points are not yet pinned down.
+// implemented; this module does not enable them. Proc2, Proc3
+// and Proc8 are out of scope here: their Linux conversion
+// points are not yet pinned down.
 
 import plugin.constant : EU4Ver;
 
@@ -589,7 +611,58 @@ version (linux)
         return e;
     }
 
-    /// Install the five FileSave v1.37.5 hooks. Each injector is
+    DllError fileSaveProc1V137Injector(EU4Ver eu4Version)
+    {
+        DllError e;
+        if (eu4Version != EU4Ver.v1_37_5)
+        {
+            e.versionFileSaveProc1Injector = true;
+            return e;
+        }
+        // CIngameSaveMenu::SaveGame: lea rdi,[rsp+0x30], then
+        // the RemoveSpecialCharacters call at +5
+        // (VA 0x1cdcbfb), then lea rdi,[rsp+0x90]. The rel32
+        // is part of the pattern: wildcarded, the same shape
+        // matches seven places. Unique in the v1.37.5 binary
+        // (verified against the file: one hit).
+        BytePattern.tempInstance().findPattern(
+                "48 8D 7C 24 30 E8 5A 04 87 00 48 8D BC 24 90 00 00 00");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "セーブ名の特殊文字除去の呼び出し (SaveGame) (v1.37.5)"))
+        {
+            e.unmatchdFileSaveProc1Injector = true;
+            return e;
+        }
+        const saveGameAddress = BytePattern.tempInstance()
+            .getFirst().address;
+        // EU4SaveGameHelper::BuildFullSavePath: mov rdi,r14,
+        // then the RemoveSpecialCharacters call at +3
+        // (VA 0x12833cb), then lea rax,[rsp+0x78]. Same
+        // wildcard caveat as above: the concrete rel32 keeps
+        // this unique (one hit).
+        BytePattern.tempInstance().findPattern(
+                "4C 89 F7 E8 8A 9C 2C 01 48 8D 44 24 78");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "セーブ名の特殊文字除去の呼び出し (BuildFullSavePath) (v1.37.5)"))
+        {
+            e.unmatchdFileSaveProc1Injector = true;
+            return e;
+        }
+        const buildPathAddress = BytePattern.tempInstance()
+            .getFirst().address;
+        // Both sites are confirmed before either is patched:
+        // the two calls sit in series, so patching only one
+        // would leave the other mangling the name.
+        PatchManager.instance().addPatch(cast(void*)(saveGameAddress + 5),
+                cast(ubyte[])[0x90, 0x90, 0x90, 0x90, 0x90]);
+        PatchManager.instance().addPatch(cast(void*)(buildPathAddress + 3),
+                cast(ubyte[])[0x90, 0x90, 0x90, 0x90, 0x90]);
+        log(LogLevel.info,
+                "[DIAGNOSTIC] FileSave Proc1 v1.37.5 patch installed");
+        return e;
+    }
+
+    /// Install the FileSave v1.37.5 hooks. Each injector is
     /// independent: a pattern that does not match flags its own
     /// DllError and leaves the other hooks alone. Failures are
     /// logged, not fatal, in the same shape as the other
@@ -610,6 +683,7 @@ version (linux)
         result = result | fileSaveProc7V137Injector(eu4Version);
         result = result | fileSaveProc9V137Injector(eu4Version);
         result = result | fileSaveProc10V137Injector(eu4Version);
+        result = result | fileSaveProc1V137Injector(eu4Version);
 
         string[] failed;
         if (result.unmatchdFileSaveProc5Injector
@@ -627,6 +701,9 @@ version (linux)
         if (result.unmatchdFileSaveProc10Injector
                 || result.versionFileSaveProc10Injector)
             failed ~= "Proc10";
+        if (result.unmatchdFileSaveProc1Injector
+                || result.versionFileSaveProc1Injector)
+            failed ~= "Proc1";
         if (failed.length)
         {
             import std.array : join;
