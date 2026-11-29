@@ -18,6 +18,8 @@ eu4dll (0.5) unstable; urgency=low
   * Japanese text input (IME) now works: with EU4DLL_IME_FIX=1 the
     DLL sets the process locale before SDL starts, so the input
     method connects over XIM.
+  * Add a --steam mode to eu4dll-launch, for launching the game
+    through Steam with the DLL loaded.
   * Document the launch options and the EU4DLL_* environment
     variables in README.
 
