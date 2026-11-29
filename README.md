@@ -68,7 +68,7 @@ info size of every font and rejects a set that is not delta3.
 Install the package and set up the mod for your user:
 
 ```sh
-sudo apt install ../eu4dll_0.3_amd64.deb
+sudo apt install ../eu4dll_0.5_amd64.deb
 eu4dll-install-mod
 eu4dll-launch
 ```
