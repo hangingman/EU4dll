@@ -36,6 +36,7 @@ import ButtonAndToolTip = plugin.tooltip_and_button;
 import EventDialog = plugin.event_dialog;
 import FileSave = plugin.file_save.entry; // 修正
 import FileSaveV137 = plugin.file_save.v137;
+import TooltipAndButtonV137 = plugin.tooltip_and_button.v137;
 import Options = plugin.options;
 import PluginVersion = plugin.plugin_version;
 
@@ -183,6 +184,9 @@ void hijackProcess()
     success = success | InputText.initInputTextInput(eu4Version);
     // Listの切り捨て位置の補正（issue-99、Linux版 v1.37.5 のみ）
     success = success | ListFieldAdjV137.initListFieldAdjustmentV137(eu4Version);
+
+    // ツールチップの「§R- 」末尾の空白をノーブレークスペースに変える（上流 TooltipAndButton Proc6 の v1.37.5 移植）
+    success = success | TooltipAndButtonV137.initTooltipAndButtonV137(eu4Version);
 
     // Decode enablement: run the font and main text initialisers by
     // default; EU4DLL_ENABLE_DECODE=0 skips them. Upstream order is
