@@ -51,6 +51,67 @@ bool decodeEnabled(string value)
     return value != "0";
 }
 
+// IME locale fix (experimental): neither the game nor SDL 2.0.4 ever
+// calls setlocale, so XOpenIM runs under the "C" locale and never
+// connects to an external input method (fcitx5). Setting LC_CTYPE from
+// the environment here -- inside the crt_constructor, i.e. before main
+// and therefore before SDL_Init -- fills that missing step. Opt-in via
+// EU4DLL_IME_FIX=1 (same shape as the EU4DLL_SKIP_TRANSLATIONS check
+// in hijackProcess); unset or any other value keeps the old behaviour.
+// Only LC_CTYPE is touched: LC_NUMERIC and friends keep the C locale,
+// so number and date formatting in the game is unaffected.
+bool imeFixEnabled(string value)
+{
+    return value == "1";
+}
+
+// Applies the IME locale fix and logs each step so a single test run
+// shows how far the locale setup got. Called only when imeFixEnabled.
+void applyImeLocaleFix()
+{
+    import core.stdc.locale : setlocale, LC_CTYPE;
+    import core.sys.posix.dlfcn : dlopen, dlsym, RTLD_NOW;
+    import std.string : fromStringz;
+
+    static string localeName(const(char)* p)
+    {
+        return p is null ? "(null)" : fromStringz(p).idup;
+    }
+
+    std.logger.info("[DIAGNOSTIC] EU4DLL_IME_FIX=1; locale before fix: ",
+            localeName(setlocale(LC_CTYPE, null)));
+    std.logger.info("[DIAGNOSTIC] setlocale(LC_CTYPE, \"\") -> ",
+            localeName(setlocale(LC_CTYPE, "")));
+
+    // Diagnostics only: ask libX11 whether this locale can use an
+    // external input method, and take the modifiers from XMODIFIERS
+    // explicitly instead of relying on Xlib's implicit read at
+    // XOpenIM time. Failures are logged and the game continues.
+    alias XSupportsLocaleFn = extern (C) int function();
+    alias XSetLocaleModifiersFn = extern (C) char* function(const(char)*);
+
+    auto x11 = dlopen("libX11.so.6", RTLD_NOW);
+    if (x11 is null)
+    {
+        std.logger.info("[DIAGNOSTIC] dlopen(libX11.so.6) failed; ",
+                "skipping XSupportsLocale / XSetLocaleModifiers");
+        return;
+    }
+    auto supportsLocale = cast(XSupportsLocaleFn) dlsym(x11, "XSupportsLocale");
+    if (supportsLocale !is null)
+    {
+        std.logger.info("[DIAGNOSTIC] XSupportsLocale() -> ",
+                supportsLocale() != 0 ? "True" : "False");
+    }
+    auto setLocaleModifiers = cast(XSetLocaleModifiersFn) dlsym(x11,
+            "XSetLocaleModifiers");
+    if (setLocaleModifiers !is null)
+    {
+        std.logger.info("[DIAGNOSTIC] XSetLocaleModifiers(\"\") -> ",
+                localeName(setLocaleModifiers("")));
+    }
+}
+
 // True when any injector flag in a DllError is set.
 bool dllErrorHasAny(DllError error)
 {
@@ -69,6 +130,12 @@ unittest
     assert(decodeEnabled(""));
     assert(!decodeEnabled("0"));
     assert(decodeEnabled("true"));
+
+    assert(imeFixEnabled("1"));
+    assert(!imeFixEnabled(null));
+    assert(!imeFixEnabled(""));
+    assert(!imeFixEnabled("0"));
+    assert(!imeFixEnabled("true"));
 
     DllError clean;
     assert(!dllErrorHasAny(clean));
@@ -156,6 +223,14 @@ void hijackProcess()
     // ログファイルへの出力設定
     // sharedLog に FileLogger を設定
     std.logger.sharedLog = new shared FileLogger("pattern_eu4jps.log", LogLevel.trace);
+
+    // IME locale fix: this still runs inside the crt_constructor,
+    // before main, so the setlocale lands before SDL_Init / XOpenIM.
+    // It must stay above every other initialiser.
+    if (imeFixEnabled(environment.get("EU4DLL_IME_FIX")))
+    {
+        applyImeLocaleFix();
+    }
 
     DllError success;
 
