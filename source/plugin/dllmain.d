@@ -30,6 +30,7 @@ import NameOrder = plugin.localization.entry; // 修正
 import ReloadTrace = plugin.localization.reload_trace;
 import SetTextHook = plugin.localization.settext_hook;
 import LocalizeEscape = plugin.localization.localize_escape_hook;
+import LocalizationV137 = plugin.localization.v137;
 import TextBufferWrap = plugin.text_buffer_wrap;
 import ButtonAndToolTip = plugin.tooltip_and_button;
 import EventDialog = plugin.event_dialog;
@@ -173,6 +174,7 @@ void hijackProcess()
     ReloadTrace.initReloadTrace(eu4Version);
     SetTextHook.initSetTextHook(eu4Version);
     LocalizeEscape.initLocalizeEscapeHook(eu4Version);
+    LocalizationV137.initLocalizationV137(eu4Version);
     TextBufferWrap.initTextBufferWrap(eu4Version);
 
     // 入力した文字をutf8からエスケープ列へ変換する（上流Input Proc1のv1.37.5移植）
