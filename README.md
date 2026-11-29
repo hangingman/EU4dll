@@ -72,3 +72,65 @@ sudo apt install ../eu4dll_0.3_amd64.deb
 eu4dll-install-mod
 eu4dll-launch
 ```
+
+## 使い方
+
+### 起動オプション
+
+Steam の EU4 の起動オプションには次を書く。`eu4dll-launch` が
+ライブラリを LD_PRELOAD に入れてから、Steam が渡す起動列を実行する。
+
+```
+eu4dll-launch --steam %command%
+```
+
+日本語入力（IME）を使う場合は、環境変数を3つ前に付ける。
+
+```
+EU4DLL_IME_FIX=1 XMODIFIERS=@im=fcitx LC_ALL=ja_JP.UTF-8 eu4dll-launch --steam %command%
+```
+
+3つとも要る理由は次のとおり。ゲーム本体も内蔵の SDL も
+setlocale を呼ばないため、プロセスのロケールは "C" のままで、
+Xlib の XOpenIM が外部の入力メソッドにつながらない。
+
+- `EU4DLL_IME_FIX=1`：DLL が起動直後（SDL の初期化より前）に
+  `setlocale(LC_CTYPE, "")` を呼ぶための有効化。これが本体で、
+  触るのは LC_CTYPE だけなので、数値や日付の書式には影響しない。
+- `LC_ALL=ja_JP.UTF-8`：setlocale が環境から取り込むロケールの
+  指定。環境変数を渡すだけではプロセスのロケールは変わらない
+  ので、上の setlocale と組で初めて効く。
+- `XMODIFIERS=@im=fcitx`：Xlib が接続する入力メソッドの指定
+  （fcitx5 の XIM）。
+
+Steam を介さず直接起動する場合は、引数なしの `eu4dll-launch` が
+ゲームのフォルダで `eu4` を起動する。
+
+### 環境変数
+
+DLL と起動スクリプトが見る環境変数の一覧。いずれも起動時に
+読み取られる。
+
+通常の利用で触るもの：
+
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `EU4DLL_IME_FIX` | 無効 | `1` のときだけ、起動直後に `setlocale(LC_CTYPE, "")` を呼ぶ（日本語入力用）。 |
+| `EU4DLL_ENABLE_DECODE` | 有効 | `0` で、フォントとテキスト表示の復号まわりの初期化を止める。 |
+| `EU4DLL_LOCALIZE_ESCAPE` | 有効 | `0` で、ローカライズ読み込み時に非 ASCII の値をエスケープ列へ変換するフックを止める。`eu4dll-launch` は `--steam` のとき、未設定なら `1` を入れる。 |
+| `EU4DLL_LINECHAR_FIX` | 適用 | テキストの折り返し位置をエスケープ列の境界に合わせる補正。`0` で止め、`observe` では直さずログだけ出す。 |
+| `EU4DLL_UTF8_SAVE_NAMES` | 有効 | `0` で、セーブファイル名を UTF-8 で書く処理と、セーブ一覧のタイトル変換の組を止める（片方だけは止められない）。 |
+| `EU4DLL_REVERSE_BATTLE_NAME` | 有効 | `0` で、戦闘名の地名の並び替えを止める。 |
+| `EU4DLL_SKIP_TRANSLATIONS` | 読み込む | `1` のときだけ、翻訳 Mod の読み込みを飛ばす。 |
+| `EU4DLL_LIB` | `/usr/lib/eu4dll/libeu4dll.so` | `eu4dll-launch` が読み込むライブラリの場所。 |
+| `EU4_DIR` | Debian 版 Steam のインストール場所 | `eu4dll-launch` の直接起動で使う、ゲーム本体の場所。 |
+| `EU4DLL_DATA_DIR` | `/usr/share/eu4dll/mod` | `eu4dll-install-mod` が使う Mod データの場所。 |
+
+診断用のもの（通常は触らない）：
+
+| 変数 | 既定 | 説明 |
+|---|---|---|
+| `EU4DLL_SETTEXT_PROBE` | 無効 | `1` のときだけ（v1.37.5 のみ）、SetText の文字列置き換えを試すフックを入れる。 |
+| `EU4DLL_SETTEXT_REPLACEMENTS` | なし | 置き換えの対応表。`元の文字列=置き換え後の文字列` を `;` で区切って書く。`EU4DLL_SETTEXT_PROBE=1` のときに読まれ、有効な対応が無いとフック自体が入らない。 |
+| `EU4DLL_TRANSLATION_OBSERVATION_KEYS` | `MENU_BAR_LOAD_GAME` | 翻訳の読み込み後に、読み込めたかをログに出すキー。カンマ区切りで複数指定でき、`ALL` で読み込み済みの全キーを出す。 |
+| `EU4DLL_GLYPH_DEBUG` | 無効 | `1` のときだけ、特定の文字（U+623B、U+308B、U+2026）のグリフ登録と検索を標準エラー出力へ記録する。 |
