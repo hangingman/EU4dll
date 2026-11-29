@@ -1,3 +1,30 @@
+eu4dll (0.5) unstable; urgency=low
+
+  * Fix the date display, including the month/year order in dates
+    and alerts.
+  * Fix text input in the game's text fields: typed Japanese is
+    converted for the game, and backspace removes a whole character.
+  * Fix the save screen's text conversion, and stop the game from
+    mangling Japanese save names.
+  * Save files are now written with UTF-8 file names, and the save
+    list titles are converted to match.
+  * Fix name order in text: monarch names follow the translated
+    order, and battle names reverse the place name.
+  * Fix list fields truncating long text in the middle of an escape
+    sequence.
+  * Fix line breaking of Japanese text without spaces: tooltips and
+    the country-select description now wrap inside their boxes, and
+    negative values in tooltips break at the right position.
+  * Japanese text input (IME) now works: with EU4DLL_IME_FIX=1 the
+    DLL sets the process locale before SDL starts, so the input
+    method connects over XIM.
+  * Add a --steam mode to eu4dll-launch, for launching the game
+    through Steam with the DLL loaded.
+  * Document the launch options and the EU4DLL_* environment
+    variables in README.
+
+ -- muse <muse@localhost>  Sun, 29 Nov 2026 18:03:52 +0900
+
 eu4dll (0.4) unstable; urgency=low
 
   * Fix the country-select description text overflowing its box, and
