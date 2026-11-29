@@ -10,3 +10,4 @@ public import plugin.localization.heir_name;
 public import plugin.localization.name_order;
 public import plugin.localization.date_fmt;
 public import plugin.localization.space_fix;
+public import plugin.localization.v137;
