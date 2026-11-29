@@ -148,6 +148,8 @@ public struct DllError
     bool versionLocalizationProc4Injector;
     bool unmatchdLocalizationProc8V137Injector;
     bool versionLocalizationProc8V137Injector;
+    bool unmatchdLocalizationProc2V137Injector;
+    bool versionLocalizationProc2V137Injector;
 
     // tooltip_and_button.d
     bool unmatchdTooltipAndButtonProc1Injector;

@@ -1,7 +1,7 @@
 module plugin.localization.v137;
 
-// Localization proc8 for Linux v1.37.5 (item: Issue #19
-// Localization port, proc8 only).
+// Localization proc8 and proc2 for Linux v1.37.5 (item:
+// Issue #19 Localization port).
 //
 // Upstream (matanki-saito/EU4dll, develop) Plugin64/localization.cpp
 // localizationProc8Injector rewrites the "Month Year" date text
@@ -51,10 +51,43 @@ module plugin.localization.v137;
 // function, so this hook reorders it as well and no separate
 // proc6 port is needed for it. Upstream proc6's comma form
 // itself comes from the LONG_EU3_DATE_STRING localisation
-// template, not from code. Proc2, proc5 and proc10 are separate
-// items and out of scope here. The old D translations under
+// template, not from code. Proc5 and proc10 are separate items
+// and out of scope here. The old D translations under
 // plugin.localization.* are v1.33.3-generation modules; this
 // module does not enable them.
+//
+// Proc2 (added on top of the proc8 port) reverses the battle
+// name: upstream localizationProc2Call builds
+// string(src).substr(1) + the current result text and stores
+// it back, turning "Battle of <province>" into
+// "<province>Battle of" for word orders that put the place
+// first. In the Linux binary, CCombat::GetName (symbol at
+// VA 0xf05b32) appends the localised word (BATTLE_OF, or
+// SIEGE_OF / OCCUPATION_OF for sieges) to the result string,
+// then appends a temporary string holding " " + the province
+// name with a single CString::operator+=(CString&&) call
+// (VA 0xf05c0b) that all three keys pass through. The port
+// replaces that call's target with a D function of the same
+// signature (through a MAP_32BIT relay within rel32 range,
+// the form proven by the ReloadTrace and LocalizeEscape
+// hooks), which reads both strings without moving from the
+// temporary -- the game destroys the temporary right after
+// the call -- and stores temporary[1 .. $] + the result's
+// current text into the result. The new text is built with
+// the game's own string constructor and operator+=, whose
+// addresses are derived from the call sites inside the
+// matched region of GetName, and moved into the result
+// object (the old heap buffer is freed with the game's
+// operator delete, the same check the game's own cleanup
+// code performs). If the temporary is empty or does not
+// start with a space, the original operator+= runs
+// unchanged. Reversal is on by default and
+// EU4DLL_REVERSE_BATTLE_NAME=0 opts out at init time; the
+// upstream Ini option is not ported, as this is the only
+// item it would feed and upstream's default is enabled too.
+// The war overview tooltip (CWarOverviewBattleEntry::
+// GetToolTip) assembles the name on its own and is out of
+// scope here.
 
 import plugin.constant : EU4Ver;
 
@@ -96,13 +129,69 @@ unittest
             == cast(ubyte[]) "1447\x0F");
 }
 
+/// True unless the value is "0": the battle-name reversal
+/// (proc2) is on by default and the environment variable
+/// EU4DLL_REVERSE_BATTLE_NAME=0 opts out. The decision is a
+/// pure helper so it can be unit tested without starting EU4,
+/// in the same shape as dllmain's decodeEnabled.
+bool battleNameReverseEnabled(string value)
+{
+    return value != "0";
+}
+
+unittest
+{
+    assert(battleNameReverseEnabled("1"));
+    assert(battleNameReverseEnabled(null));
+    assert(battleNameReverseEnabled(""));
+    assert(!battleNameReverseEnabled("0"));
+    assert(battleNameReverseEnabled("true"));
+}
+
+/// Build the reversed battle name: the temporary text without
+/// its first byte (the leading space the game prepends to the
+/// province name), then the result's current text (the
+/// localised battle word). Both texts are the game's escaped
+/// form and are treated as opaque bytes. The caller checks
+/// the guard first (temporary non-empty, first byte a space),
+/// so the temporary always has at least one byte here. Pure.
+ubyte[] buildBattleNameReversed(const(ubyte)[] temporaryText,
+        const(ubyte)[] currentText)
+{
+    auto result = new ubyte[temporaryText.length - 1
+        + currentText.length];
+    result[0 .. temporaryText.length - 1] = temporaryText[1 .. $];
+    result[temporaryText.length - 1 .. $] = currentText[];
+    return result;
+}
+
+unittest
+{
+    // " Provence" + "Battle of" -> "ProvenceBattle of".
+    assert(buildBattleNameReversed(cast(const(ubyte)[]) " Provence",
+            cast(const(ubyte)[]) "Battle of")
+            == cast(ubyte[]) "ProvenceBattle of");
+    // A temporary holding only the space leaves the result text.
+    assert(buildBattleNameReversed(cast(const(ubyte)[]) " ",
+            cast(const(ubyte)[]) "Battle of")
+            == cast(ubyte[]) "Battle of");
+    // Escaped bytes pass through untouched.
+    assert(buildBattleNameReversed(
+            cast(const(ubyte)[])[0x20, 0x10, 0x82, 0x4E],
+            cast(const(ubyte)[])[0x10, 0x90, 0x21])
+            == cast(ubyte[])[0x10, 0x82, 0x4E, 0x10, 0x90, 0x21]);
+}
+
 version (linux)
 {
     import core.stdc.string : memcpy;
+    import core.sys.linux.sys.mman;
+    import std.exception : enforce;
     import std.logger;
+    import std.process : environment;
     import plugin.byte_pattern;
     import plugin.input : DllError;
-    import plugin.patcher.patcher : PatchManager;
+    import plugin.patcher.patcher : PatchManager, makeCall, patch_memory;
 
     private enum size_t MaxDateTextBytes = 4096;
 
@@ -241,11 +330,186 @@ version (linux)
         return e;
     }
 
-    /// Install the Localization proc8 v1.37.5 hook. A pattern
-    /// that does not match flags the DllError and installs
-    /// nothing. Failures are logged, not fatal, in the same shape
-    /// as the other v1.37.5-only initialisers called from
-    /// dllmain.
+    // ---- Proc2: battle name reversal ----
+
+    private enum size_t MaxBattleNameBytes = 4096;
+    private enum size_t CallPatchLength = 5;
+
+    // The game's own string functions, derived at install time
+    // from the call sites inside CCombat::GetName (see the
+    // injector below): the basic_string constructor, CString's
+    // operator+=(const CString&), the original
+    // operator+=(CString&&) and operator delete.
+    private alias GameCStringCtorFn = extern (C) void* function(
+            void* self, const(char)* text, const(void)* allocator);
+    private alias GameCStringAppendFn = extern (C) void* function(
+            void* self, const(void)* rhs);
+    private alias GameCStringAppendRvalueFn = extern (C) void* function(
+            void* self, void* rhs);
+    private alias GameOperatorDeleteFn = extern (C) void function(void* ptr);
+
+    private __gshared GameCStringCtorFn localizationProc2V137CStringCtor;
+    private __gshared GameCStringAppendFn localizationProc2V137Append;
+    private __gshared GameCStringAppendRvalueFn localizationProc2V137OriginalAppend;
+    private __gshared GameOperatorDeleteFn localizationProc2V137OperatorDelete;
+    // Stand-in for the allocator argument of the string
+    // constructor: std::allocator is stateless, and the game
+    // itself passes an arbitrary object address at this site.
+    private __gshared ubyte localizationProc2V137AllocatorDummy;
+
+    /// Replacement for the CString::operator+=(CString&&) call
+    /// at the end of CCombat::GetName, with the same signature:
+    /// store the temporary text (" " + province name) without
+    /// its leading space, followed by the result's current text
+    /// (the localised battle word), into the result, and return
+    /// the result. The temporary is only read, never moved
+    /// from: the game destroys it right after the call, exactly
+    /// as it would after the original operator+=. When the
+    /// temporary is empty or does not start with a space, the
+    /// original operator+= runs unchanged.
+    extern (C) void* localizationProc2V137Replace(void* result,
+            void* temporary)
+    {
+        if (result is null || temporary is null)
+            return localizationProc2V137OriginalAppend(result, temporary);
+        auto tempData = *cast(const(char)**) temporary;
+        const tempLength = *cast(size_t*)(temporary + 8);
+        auto resultData = *cast(const(char)**) result;
+        const resultLength = *cast(size_t*)(result + 8);
+        if (tempData is null || resultData is null
+                || tempLength == 0 || tempData[0] != ' '
+                || tempLength > MaxBattleNameBytes
+                || resultLength > MaxBattleNameBytes)
+            return localizationProc2V137OriginalAppend(result, temporary);
+
+        auto combined = buildBattleNameReversed(
+                cast(const(ubyte)[]) tempData[0 .. tempLength],
+                cast(const(ubyte)[]) resultData[0 .. resultLength]);
+
+        // Build a fresh string holding the combined text with
+        // the game's own constructor and operator+=, then move
+        // it into the result object: free the result's heap
+        // buffer if it has one (the check the game's own
+        // cleanup code performs), copy the representation and
+        // fix the SSO self-pointer. The combined bytes were
+        // copied out above, so freeing the old buffer is safe.
+        ubyte[32] builtStorage;
+        auto built = cast(void*) builtStorage.ptr;
+        localizationProc2V137CStringCtor(built, "",
+                &localizationProc2V137AllocatorDummy);
+        if (combined.length)
+        {
+            // A read-only view of the combined bytes in string
+            // layout: operator+= reads only the data pointer
+            // and the length of its argument (verified against
+            // the binary), the capacity field is never read.
+            ubyte[32] viewStorage;
+            auto view = cast(void*) viewStorage.ptr;
+            *cast(void**) view = cast(void*) combined.ptr;
+            *cast(size_t*)(view + 8) = combined.length;
+            *cast(size_t*)(view + 16) = combined.length;
+            localizationProc2V137Append(built, view);
+        }
+        if (resultData != result + 0x10)
+            localizationProc2V137OperatorDelete(cast(void*) resultData);
+        memcpy(result, builtStorage.ptr, builtStorage.length);
+        if (*cast(void**) result == built + 0x10)
+            *cast(void**) result = result + 0x10;
+        return result;
+    }
+
+    private bool fitsRel32(void* fromAddress, void* toAddress)
+    {
+        auto distance = cast(long) toAddress
+            - (cast(long) fromAddress + cast(long) CallPatchLength);
+        return distance >= -2147483648L && distance <= 2147483647L;
+    }
+
+    // Relay within rel32 range of the game code that forwards
+    // to the D replacement function: mov rax, <address>;
+    // jmp rax. The call that reaches the relay has already
+    // pushed its return address, so the replacement function
+    // sees exactly the stack of a direct call. Same form as
+    // the ReloadTrace and LocalizeEscape entry trampolines.
+    private void* makeCallRelay(void* nearAddress, void* callback)
+    {
+        auto pageSize = 4096UL;
+        auto hint = cast(void*)(cast(size_t) nearAddress & ~(pageSize - 1));
+        auto memory = mmap(hint, 16, PROT_READ | PROT_WRITE | PROT_EXEC,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+        enforce(memory !is MAP_FAILED,
+                "mmap for Localization Proc2 call relay failed");
+
+        auto code = cast(ubyte*) memory;
+        auto target = cast(size_t) callback;
+        code[0 .. 10] = [0x48, 0xb8,
+            cast(ubyte)(target >> 0), cast(ubyte)(target >> 8),
+            cast(ubyte)(target >> 16), cast(ubyte)(target >> 24),
+            cast(ubyte)(target >> 32), cast(ubyte)(target >> 40),
+            cast(ubyte)(target >> 48), cast(ubyte)(target >> 56)];
+        code[10 .. 12] = [0xff, 0xe0];
+        return memory;
+    }
+
+    DllError localizationProc2V137Injector(EU4Ver eu4Version)
+    {
+        DllError e;
+        if (eu4Version != EU4Ver.v1_37_5)
+        {
+            e.versionLocalizationProc2V137Injector = true;
+            return e;
+        }
+        // CCombat::GetName, from the SPACE reference that loads
+        // the leading space for the province name (VA 0xf05be2)
+        // through the operator delete of the temporary's
+        // cleanup (call at VA 0xf05c1e). Inside the region: the
+        // string constructor call at +15, operator+=(const
+        // CString&) at +28, the operator+=(CString&&) call to
+        // replace at +41 and operator delete at +60. Unique in
+        // the v1.37.5 binary (verified against the file: one
+        // hit).
+        BytePattern.tempInstance().findPattern(
+                "48 8B 35 ? ? ? ? 48 8D 7C 24 08 48 89 E2 "
+                ~ "E8 ? ? ? ? 48 8D 7C 24 08 48 89 DE "
+                ~ "E8 ? ? ? ? 48 8D 74 24 08 4C 89 F7 "
+                ~ "E8 ? ? ? ? 48 8D 44 24 18 48 8B 78 F0 "
+                ~ "48 39 C7 74 05 E8 ? ? ? ?");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "Battle name reversal (v1.37.5)"))
+        {
+            e.unmatchdLocalizationProc2V137Injector = true;
+            return e;
+        }
+        const funcAddress = BytePattern.tempInstance().getFirst().address;
+        localizationProc2V137CStringCtor = cast(GameCStringCtorFn) callTarget(
+                funcAddress + 15);
+        localizationProc2V137Append = cast(GameCStringAppendFn) callTarget(
+                funcAddress + 28);
+        localizationProc2V137OriginalAppend = cast(
+                GameCStringAppendRvalueFn) callTarget(funcAddress + 41);
+        localizationProc2V137OperatorDelete = cast(
+                GameOperatorDeleteFn) callTarget(funcAddress + 60);
+
+        auto callSite = cast(void*)(funcAddress + 41);
+        auto relay = makeCallRelay(callSite,
+                cast(void*)&localizationProc2V137Replace);
+        if (!fitsRel32(callSite, relay))
+        {
+            e.unmatchdLocalizationProc2V137Injector = true;
+            return e;
+        }
+        patch_memory(callSite, makeCall(callSite, relay));
+        log(LogLevel.info,
+                "[DIAGNOSTIC] Localization Proc2 v1.37.5 hook installed");
+        return e;
+    }
+
+    /// Install the Localization v1.37.5 hooks (proc8 and
+    /// proc2). A pattern that does not match flags the DllError
+    /// and installs nothing for that proc. Failures are logged,
+    /// not fatal, in the same shape as the other v1.37.5-only
+    /// initialisers called from dllmain. Proc2 is on by
+    /// default; EU4DLL_REVERSE_BATTLE_NAME=0 skips it.
     void initLocalizationV137(EU4Ver eu4Version)
     {
         if (eu4Version != EU4Ver.v1_37_5)
@@ -253,12 +517,32 @@ version (linux)
         localizationProc8V137CallAddress = cast(
                 size_t)&localizationProc8V137Call;
 
-        const result = localizationProc8V137Injector(eu4Version);
-        if (result.unmatchdLocalizationProc8V137Injector
-                || result.versionLocalizationProc8V137Injector)
+        string failed;
+        const proc8Result = localizationProc8V137Injector(eu4Version);
+        if (proc8Result.unmatchdLocalizationProc8V137Injector
+                || proc8Result.versionLocalizationProc8V137Injector)
+            failed = "Proc8";
+
+        if (battleNameReverseEnabled(environment.get(
+                "EU4DLL_REVERSE_BATTLE_NAME")))
+        {
+            const proc2Result = localizationProc2V137Injector(eu4Version);
+            if (proc2Result.unmatchdLocalizationProc2V137Injector
+                    || proc2Result.versionLocalizationProc2V137Injector)
+                failed = failed.length ? failed ~ ", Proc2" : "Proc2";
+        }
+        else
+        {
+            log(LogLevel.info,
+                    "[DIAGNOSTIC] EU4DLL_REVERSE_BATTLE_NAME=0; "
+                    ~ "skipping Localization Proc2 v1.37.5 hook");
+        }
+
+        if (failed.length)
         {
             log(LogLevel.error,
-                    "[DIAGNOSTIC] Localization v1.37.5 hooks not installed: Proc8");
+                    "[DIAGNOSTIC] Localization v1.37.5 hooks not installed: "
+                    ~ failed);
         }
         else
         {
