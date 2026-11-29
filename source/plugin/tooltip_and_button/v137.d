@@ -46,20 +46,37 @@ import plugin.main_text : s_lastCodePoint;
 // is nonzero, so every Japanese character becomes a break
 // opportunity and the game wraps by width.
 //
-// The two hooks below reproduce the original comparison and
+// CBitmapFont::RenderToScreen (judgment at VA 0x2052239)
+// has the same comparison in a word-based form. Its
+// judgment A (the width check at VA 0x20523ca) is entered
+// only at glyph+6 == 0 characters, and judgment B is
+// skipped while the pText work buffer is empty, which
+// stays the case until judgment A moves a word. A
+// space-free Japanese sentence therefore never wraps there
+// either. This is the pass the nation select screen's
+// description text takes (it goes through neither
+// CTextBuffer nor the two passes above). The third hook
+// below adds the same condition, sending such characters
+// to judgment A, whose per-character bookkeeping matches
+// the spaced-text case.
+//
+// The hooks below reproduce the original comparison and
 // add that one condition. The decoded code point comes from
-// s_lastCodePoint, which the MainText fetch hooks of the two
-// passes (FillVertexBuffer site A, RenderToTexture site 1)
-// now store on every fetch; the judgment immediately follows
-// the fetch in the same loop iteration, so the value is
-// always the current character's. Only R11 is used as
-// scratch (dead at both sites: the fetch hooks already use
-// it as scratch), and neither continuation reads the flags
-// the comparisons leave behind (verified by disassembly).
+// s_lastCodePoint, which the MainText fetch hooks of the
+// passes (FillVertexBuffer site A, RenderToTexture site 1,
+// RenderToScreen site 1) now store on every fetch; the
+// judgment immediately follows the fetch in the same loop
+// iteration, so the value is always the current
+// character's. Only R11 is used as scratch (dead at all
+// sites: the fetch hooks already use it as scratch), and
+// no continuation reads the flags the comparisons leave
+// behind (verified by disassembly).
 private __gshared size_t tooltipProc4FillVertexCheckAddress;
 private __gshared size_t tooltipProc4FillVertexSkipAddress;
 private __gshared size_t tooltipProc4RenderToTextureCheckAddress;
 private __gshared size_t tooltipProc4RenderToTextureFallAddress;
+private __gshared size_t tooltipProc4RenderToScreenCheckAddress;
+private __gshared size_t tooltipProc4RenderToScreenFallAddress;
 
 extern (C)
 {
@@ -119,6 +136,47 @@ extern (C)
                 jmp qword ptr [R11];
             JMP_CHECK:
                 lea R11, [tooltipProc4RenderToTextureCheckAddress];
+                jmp qword ptr [R11];
+            }
+        }
+    }
+
+    // RenderToScreen: entry at the cmpw, RBP = glyph.
+    // Check continuation is the je target (VA 0x20523ca,
+    // judgment A). The patch is 18 bytes (the absolute jump
+    // needs 14), so it also covers the cmpb that gates
+    // judgment B on the pText work buffer (VA 0x333d450)
+    // being non-empty. The fall path below reproduces that
+    // cmpb (loaded via R11, as the original is RIP-relative)
+    // and continues at the je right after the patch
+    // (VA 0x205224b), which consumes the reproduced flags;
+    // lea and jmp do not modify flags, so judgment B keeps
+    // its original gating. R11 is dead in the whole
+    // function: the original RenderToScreen code does not
+    // reference R11 anywhere (verified by disassembly), and
+    // judgment A runs its own ucomiss before branching, so
+    // it does not read the flags the cmpw leaves behind.
+    // Both routes into the judgment (the je at VA 0x20521b9
+    // and the fall-through at VA 0x2052234) land exactly on
+    // the patch start, and no branch targets the patch
+    // interior (verified by disassembly).
+    void tooltipAndButtonProc4RenderToScreenV137_hook()
+    {
+        version (X86_64)
+        {
+            asm
+            {
+                naked;
+                cmp word ptr [RBP + 6], 0;
+                jz JMP_CHECK;
+                cmp dword ptr [s_lastCodePoint], 0xFF;
+                ja JMP_CHECK;
+                mov R11, 0x333d450;
+                cmp byte ptr [R11], 0;
+                lea R11, [tooltipProc4RenderToScreenFallAddress];
+                jmp qword ptr [R11];
+            JMP_CHECK:
+                lea R11, [tooltipProc4RenderToScreenCheckAddress];
                 jmp qword ptr [R11];
             }
         }
@@ -184,6 +242,28 @@ DllError initTooltipAndButtonV137(EU4Ver eu4Version)
         PatchManager.instance().addJmpPatch(cast(void*) address,
             cast(void*) &tooltipAndButtonProc4RenderToTextureV137_hook, 15);
         writeln("JMP for tooltipAndButtonProc4Injector (v1.37.5 RenderToTexture) created.");
+    }
+    else
+    {
+        proc4Matched = false;
+    }
+
+    // RenderToScreen: the pattern starts at the mov that
+    // restores the index just before the judgment; the patch
+    // covers the cmpw, the je and the following cmpb
+    // (18 bytes), so the fall continuation is the je right
+    // after the cmpb, which consumes the flags of the cmpb
+    // the hook reproduces.
+    BytePattern.tempInstance().findPattern("44 8B 7C 24 2C 66 83 7D 06 00 0F 84 86 01 00 00 80 3D");
+    if (BytePattern.tempInstance().hasSize(1, "処理ループ１の改行処理 (v1.37.5 RenderToScreen)"))
+    {
+        size_t address = BytePattern.tempInstance().getFirst().address + 5;
+        tooltipProc4RenderToScreenFallAddress = address + 18;
+        tooltipProc4RenderToScreenCheckAddress = address + 11
+            + *cast(int*)(address + 7);
+        PatchManager.instance().addJmpPatch(cast(void*) address,
+            cast(void*) &tooltipAndButtonProc4RenderToScreenV137_hook, 18);
+        writeln("JMP for tooltipAndButtonProc4Injector (v1.37.5 RenderToScreen) created.");
     }
     else
     {

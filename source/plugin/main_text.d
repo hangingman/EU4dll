@@ -793,6 +793,12 @@ extern (C)
     // RSP % 16 == 0 at the fetch (6 pushes + sub 0x21b8 from an
     // entry RSP % 16 == 8); the wide path pushes 4 registers
     // and subs 48, preserving the alignment.
+    // The decoded code point is stored into s_lastCodePoint
+    // at JMP_E, in the same form as the FillVertexBuffer
+    // site A and RenderToTexture site 1 hooks, for the
+    // RenderToScreen wrap judgment in
+    // tooltip_and_button/v137.d (the nation select screen's
+    // description text takes this pass).
     void mainTextRenderToScreenV137Site1_hook()
     {
         version (X86_64)
@@ -842,6 +848,7 @@ extern (C)
                 ja JMP_E;
                 mov EAX, NOT_DEF;
             JMP_E:
+                mov dword ptr [s_lastCodePoint], EAX; // TooltipAndButton proc4 用に保存
                 cmp EAX, 0x100;
                 jae JMP_G;
                 mov RBP, qword ptr [RDX + RAX*8 + 0x100];
