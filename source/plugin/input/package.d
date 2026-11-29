@@ -28,6 +28,8 @@ public struct DllError
     bool versionInputProc11Injector;
     bool unmatchdInputProc12Injector;
     bool versionInputProc12Injector;
+    bool unmatchdInputProc1V137Injector; // 追加
+    bool versionInputProc1V137Injector; // 追加
 
     // event_dialog.d
     bool unmatchdEventDialog1Injector;
