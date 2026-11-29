@@ -19,6 +19,7 @@ import MapAdj = plugin.map_adjustment;
 import MapJustify = plugin.map_justify;
 import MapView = plugin.map_view;
 import Input = plugin.input.entry; // 修正
+import InputText = plugin.input.text_input;
 import IME = plugin.ime;
 import PopupCharOnMap = plugin.map_popup;
 import DateFormat = plugin.date;
@@ -173,6 +174,8 @@ void hijackProcess()
     LocalizeEscape.initLocalizeEscapeHook(eu4Version);
     TextBufferWrap.initTextBufferWrap(eu4Version);
 
+    // 入力した文字をutf8からエスケープ列へ変換する（上流Input Proc1のv1.37.5移植）
+    success = success | InputText.initInputTextInput(eu4Version);
     // Listの切り捨て位置の補正（issue-99、Linux版 v1.37.5 のみ）
     success = success | ListFieldAdjV137.initListFieldAdjustmentV137(eu4Version);
 
