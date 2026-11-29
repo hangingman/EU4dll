@@ -1,7 +1,7 @@
 module plugin.localization.v137;
 
-// Localization proc8 and proc2 for Linux v1.37.5 (item:
-// Issue #19 Localization port).
+// Localization proc8, proc2 and proc5 for Linux v1.37.5
+// (item: Issue #19 Localization port).
 //
 // Upstream (matanki-saito/EU4dll, develop) Plugin64/localization.cpp
 // localizationProc8Injector rewrites the "Month Year" date text
@@ -31,6 +31,30 @@ module plugin.localization.v137;
 // would have moved from them; the cleanup's SSO self-pointer
 // checks handle either state).
 //
+// Proc5 (added last) swaps the monarch name order: upstream
+// localizationProc5Call checks whether the surname text the
+// game appends carries the Japanese localisation mod's marker
+// (a 0xBF byte, the inverted question mark, right after the
+// leading space, from dynasty data written as "¿Oda") and, if
+// so, stores surname + first name instead of the normal
+// first name + surname. In the Linux binary, CMonarch::
+// GetFullName (symbol at VA 0x16889f6) builds exactly that:
+// the result holds the first name, a local string holds
+// " " + the surname, and one CString::operator+=(CString&&)
+// call (VA 0x1688b15) joins them. The port replaces that
+// call's target with a D function of the same signature, in
+// the same shape as proc2: it reads both strings without
+// moving from the local (the game destroys it right after
+// the call), and when the appended text is at least 3 bytes
+// and its second byte is 0xBF, stores appended[2 .. $] + the
+// result's current text into the result, built with the
+// game's own string constructor and operator+=, whose
+// addresses (and the original operator+= and operator
+// delete) are derived from the call sites inside the
+// matched region of GetFullName. Without the marker the
+// original operator+= runs unchanged, so data that does not
+// use the marker is unaffected.
+//
 // The result object is raw storage until operator+ constructs
 // it, so the helper first initialises it as an empty SSO string
 // and then fills it through the game's own std::string::replace
@@ -51,8 +75,8 @@ module plugin.localization.v137;
 // function, so this hook reorders it as well and no separate
 // proc6 port is needed for it. Upstream proc6's comma form
 // itself comes from the LONG_EU3_DATE_STRING localisation
-// template, not from code. Proc5 and proc10 are separate items
-// and out of scope here. The old D translations under
+// template, not from code. Proc10 is a separate item and out
+// of scope here. The old D translations under
 // plugin.localization.* are v1.33.3-generation modules; this
 // module does not enable them.
 //
@@ -178,6 +202,59 @@ unittest
     // Escaped bytes pass through untouched.
     assert(buildBattleNameReversed(
             cast(const(ubyte)[])[0x20, 0x10, 0x82, 0x4E],
+            cast(const(ubyte)[])[0x10, 0x90, 0x21])
+            == cast(ubyte[])[0x10, 0x82, 0x4E, 0x10, 0x90, 0x21]);
+}
+
+/// True when the surname text the game is about to append
+/// (" " + surname) carries the swap marker of upstream
+/// proc5: at least 3 bytes, with the second byte 0xBF (the
+/// inverted question mark the Japanese localisation data
+/// puts in front of the surname). Pure.
+bool hasSurnameSwapMarker(const(ubyte)[] appendedText)
+{
+    return appendedText.length >= 3 && appendedText[1] == 0xBF;
+}
+
+unittest
+{
+    assert(hasSurnameSwapMarker(
+            cast(const(ubyte)[])[0x20, 0xBF, 'O', 'd', 'a']));
+    // No marker: a plain space + surname stays in normal order.
+    assert(!hasSurnameSwapMarker(cast(const(ubyte)[]) " Smith"));
+    // Too short to hold a surname behind the marker.
+    assert(!hasSurnameSwapMarker(cast(const(ubyte)[])[0x20, 0xBF]));
+    assert(!hasSurnameSwapMarker(cast(const(ubyte)[]) " "));
+    assert(!hasSurnameSwapMarker([]));
+}
+
+/// Build the swapped full name: the appended text without
+/// its first two bytes (the leading space and the 0xBF
+/// marker), then the result's current text (the first name).
+/// Both texts are the game's escaped form and are treated as
+/// opaque bytes. The caller checks hasSurnameSwapMarker
+/// first, so the appended text always has at least 3 bytes
+/// here. Pure.
+ubyte[] buildFullNameSwapped(const(ubyte)[] appendedText,
+        const(ubyte)[] currentText)
+{
+    auto result = new ubyte[appendedText.length - 2
+        + currentText.length];
+    result[0 .. appendedText.length - 2] = appendedText[2 .. $];
+    result[appendedText.length - 2 .. $] = currentText[];
+    return result;
+}
+
+unittest
+{
+    // " ¿Oda" + "Nobunaga" -> "OdaNobunaga".
+    assert(buildFullNameSwapped(
+            cast(const(ubyte)[])[0x20, 0xBF, 'O', 'd', 'a'],
+            cast(const(ubyte)[]) "Nobunaga")
+            == cast(ubyte[]) "OdaNobunaga");
+    // Escaped bytes pass through untouched.
+    assert(buildFullNameSwapped(
+            cast(const(ubyte)[])[0x20, 0xBF, 0x10, 0x82, 0x4E],
             cast(const(ubyte)[])[0x10, 0x90, 0x21])
             == cast(ubyte[])[0x10, 0x82, 0x4E, 0x10, 0x90, 0x21]);
 }
@@ -504,12 +581,141 @@ version (linux)
         return e;
     }
 
-    /// Install the Localization v1.37.5 hooks (proc8 and
-    /// proc2). A pattern that does not match flags the DllError
-    /// and installs nothing for that proc. Failures are logged,
-    /// not fatal, in the same shape as the other v1.37.5-only
-    /// initialisers called from dllmain. Proc2 is on by
-    /// default; EU4DLL_REVERSE_BATTLE_NAME=0 skips it.
+    // ---- Proc5: monarch name order swap ----
+
+    private enum size_t MaxFullNameBytes = 4096;
+
+    // The game's own string functions, derived at install time
+    // from the call sites inside CMonarch::GetFullName (see the
+    // injector below): the CString(const char*) constructor,
+    // CString's operator+=(const CString&), the original
+    // operator+=(CString&&) and operator delete.
+    private alias GameCStringCtorCStrFn = extern (C) void* function(
+            void* self, const(char)* text);
+
+    private __gshared GameCStringCtorCStrFn localizationProc5V137CStringCtor;
+    private __gshared GameCStringAppendFn localizationProc5V137Append;
+    private __gshared GameCStringAppendRvalueFn localizationProc5V137OriginalAppend;
+    private __gshared GameOperatorDeleteFn localizationProc5V137OperatorDelete;
+
+    /// Replacement for the CString::operator+=(CString&&) call
+    /// that joins the surname in CMonarch::GetFullName, with
+    /// the same signature: when the local string (" " +
+    /// surname) carries the 0xBF swap marker, store the
+    /// surname without the space and the marker, followed by
+    /// the result's current text (the first name), into the
+    /// result, and return the result. The local is only read,
+    /// never moved from: the game destroys it right after the
+    /// call, exactly as it would after the original
+    /// operator+=. Without the marker, the original
+    /// operator+= runs unchanged.
+    extern (C) void* localizationProc5V137Replace(void* result,
+            void* temporary)
+    {
+        if (result is null || temporary is null)
+            return localizationProc5V137OriginalAppend(result, temporary);
+        auto tempData = *cast(const(char)**) temporary;
+        const tempLength = *cast(size_t*)(temporary + 8);
+        auto resultData = *cast(const(char)**) result;
+        const resultLength = *cast(size_t*)(result + 8);
+        if (tempData is null || resultData is null
+                || tempLength > MaxFullNameBytes
+                || resultLength > MaxFullNameBytes
+                || !hasSurnameSwapMarker(
+                    cast(const(ubyte)[]) tempData[0 .. tempLength]))
+            return localizationProc5V137OriginalAppend(result, temporary);
+
+        auto combined = buildFullNameSwapped(
+                cast(const(ubyte)[]) tempData[0 .. tempLength],
+                cast(const(ubyte)[]) resultData[0 .. resultLength]);
+
+        // Build a fresh string holding the combined text with
+        // the game's own constructor and operator+=, then move
+        // it into the result object, in the same shape as the
+        // proc2 replacement above. The combined bytes were
+        // copied out above, so freeing the old buffer is safe.
+        ubyte[32] builtStorage;
+        auto built = cast(void*) builtStorage.ptr;
+        localizationProc5V137CStringCtor(built, "");
+        if (combined.length)
+        {
+            // A read-only view of the combined bytes in string
+            // layout: operator+= reads only the data pointer
+            // and the length of its argument (the same property
+            // the proc2 replacement relies on).
+            ubyte[32] viewStorage;
+            auto view = cast(void*) viewStorage.ptr;
+            *cast(void**) view = cast(void*) combined.ptr;
+            *cast(size_t*)(view + 8) = combined.length;
+            *cast(size_t*)(view + 16) = combined.length;
+            localizationProc5V137Append(built, view);
+        }
+        if (resultData != result + 0x10)
+            localizationProc5V137OperatorDelete(cast(void*) resultData);
+        memcpy(result, builtStorage.ptr, builtStorage.length);
+        if (*cast(void**) result == built + 0x10)
+            *cast(void**) result = result + 0x10;
+        return result;
+    }
+
+    DllError localizationProc5V137Injector(EU4Ver eu4Version)
+    {
+        DllError e;
+        if (eu4Version != EU4Ver.v1_37_5)
+        {
+            e.versionLocalizationProc5V137Injector = true;
+            return e;
+        }
+        // CMonarch::GetFullName, from the CDynasty load that
+        // starts the surname join (VA 0x1688aef) through the
+        // operator delete of the local string's cleanup (call
+        // at VA 0x1688b28). Inside the region: the CString
+        // constructor call at +12, operator+=(const CString&)
+        // at +27, the operator+=(CString&&) call to replace at
+        // +38 and operator delete at +57. Unique in the
+        // v1.37.5 binary (verified against the file: one hit).
+        BytePattern.tempInstance().findPattern(
+                "4C 8B 73 60 48 89 E7 BE B6 7C 8B 02 "
+                ~ "E8 ? ? ? ? 49 83 C6 08 48 89 E7 4C 89 F6 "
+                ~ "E8 ? ? ? ? 48 89 E6 4C 89 FF E8 ? ? ? ? "
+                ~ "48 8D 44 24 10 48 8B 78 F0 48 39 C7 74 05 "
+                ~ "E8 ? ? ? ?");
+        if (!BytePattern.tempInstance().hasSize(1,
+                "Name order swap (v1.37.5)"))
+        {
+            e.unmatchdLocalizationProc5V137Injector = true;
+            return e;
+        }
+        const funcAddress = BytePattern.tempInstance().getFirst().address;
+        localizationProc5V137CStringCtor = cast(
+                GameCStringCtorCStrFn) callTarget(funcAddress + 12);
+        localizationProc5V137Append = cast(GameCStringAppendFn) callTarget(
+                funcAddress + 27);
+        localizationProc5V137OriginalAppend = cast(
+                GameCStringAppendRvalueFn) callTarget(funcAddress + 38);
+        localizationProc5V137OperatorDelete = cast(
+                GameOperatorDeleteFn) callTarget(funcAddress + 57);
+
+        auto callSite = cast(void*)(funcAddress + 38);
+        auto relay = makeCallRelay(callSite,
+                cast(void*)&localizationProc5V137Replace);
+        if (!fitsRel32(callSite, relay))
+        {
+            e.unmatchdLocalizationProc5V137Injector = true;
+            return e;
+        }
+        patch_memory(callSite, makeCall(callSite, relay));
+        log(LogLevel.info,
+                "[DIAGNOSTIC] Localization Proc5 v1.37.5 hook installed");
+        return e;
+    }
+
+    /// Install the Localization v1.37.5 hooks (proc8, proc2
+    /// and proc5). A pattern that does not match flags the
+    /// DllError and installs nothing for that proc. Failures
+    /// are logged, not fatal, in the same shape as the other
+    /// v1.37.5-only initialisers called from dllmain. Proc2 is
+    /// on by default; EU4DLL_REVERSE_BATTLE_NAME=0 skips it.
     void initLocalizationV137(EU4Ver eu4Version)
     {
         if (eu4Version != EU4Ver.v1_37_5)
@@ -537,6 +743,11 @@ version (linux)
                     "[DIAGNOSTIC] EU4DLL_REVERSE_BATTLE_NAME=0; "
                     ~ "skipping Localization Proc2 v1.37.5 hook");
         }
+
+        const proc5Result = localizationProc5V137Injector(eu4Version);
+        if (proc5Result.unmatchdLocalizationProc5V137Injector
+                || proc5Result.versionLocalizationProc5V137Injector)
+            failed = failed.length ? failed ~ ", Proc5" : "Proc5";
 
         if (failed.length)
         {
